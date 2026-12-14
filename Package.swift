@@ -5,9 +5,12 @@ let package = Package(
     name: "LogoLight",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "LogoLight", targets: ["LogoLight"])
+        .executable(name: "LogoLight", targets: ["LogoLight"]),
+        .executable(name: "LogoLightHelper", targets: ["LogoLightHelper"])
     ],
     targets: [
-        .executableTarget(name: "LogoLight")
+        .target(name: "LogoLightShared"),
+        .executableTarget(name: "LogoLight", dependencies: ["LogoLightShared"]),
+        .executableTarget(name: "LogoLightHelper", dependencies: ["LogoLightShared"])
     ]
 )

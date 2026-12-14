@@ -1,4 +1,6 @@
 import AppKit
+import LogoLightShared
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -6,19 +8,27 @@ struct LogoLightApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .frame(width: 520, height: 500)
+                .frame(width: 520, height: 530)
         }
         .windowResizability(.contentSize)
     }
 }
 
 private struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var modelIdentifier = MacModel.identifier
+    @State private var isLogoOn: Bool?
     @State private var isWorking = false
+    @State private var authorizationNeeded = false
+    @State private var pendingEnabled: Bool?
     @State private var notice: Notice?
 
     private var isSupported: Bool {
         MacModel.logoLightModels.contains(modelIdentifier)
+    }
+
+    private var helper: SMAppService {
+        SMAppService.daemon(plistName: LogoLightServiceConfiguration.launchDaemonPlistName)
     }
 
     var body: some View {
@@ -32,6 +42,13 @@ private struct ContentView: View {
         }
         .padding(28)
         .background(Color(nsColor: .windowBackgroundColor))
+        .animation(.spring(response: 0.28, dampingFraction: 0.76), value: isLogoOn)
+        .onAppear(perform: refreshState)
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                refreshState()
+            }
+        }
     }
 
     private var header: some View {
@@ -57,15 +74,16 @@ private struct ContentView: View {
         HStack(spacing: 16) {
             ZStack {
                 Circle()
-                    .fill(isSupported ? Color.orange.opacity(0.14) : Color.secondary.opacity(0.12))
+                    .fill(isLogoOn == true ? Color.orange.opacity(0.18) : Color.secondary.opacity(0.12))
                     .frame(width: 58, height: 58)
-                Image(systemName: isSupported ? "lightbulb.max.fill" : "lightbulb.slash")
+                    .shadow(color: isLogoOn == true ? .orange.opacity(0.24) : .clear, radius: 12)
+                Image(systemName: isLogoOn == true ? "lightbulb.max.fill" : "lightbulb.slash")
                     .font(.system(size: 25, weight: .medium))
-                    .foregroundStyle(isSupported ? .orange : .secondary)
+                    .foregroundStyle(isLogoOn == true ? Color.orange : Color.secondary)
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(isSupported ? "已识别支持机型" : "此 Mac 不支持 logo 灯")
+                Text(deviceStatusTitle)
                     .font(.system(size: 16, weight: .semibold))
                 Text("机型标识：\(modelIdentifier)")
                     .font(.system(size: 12, design: .monospaced))
@@ -88,6 +106,14 @@ private struct ContentView: View {
         }
     }
 
+    private var deviceStatusTitle: String {
+        guard isSupported else { return "此 Mac 不支持 logo 灯" }
+        if let isLogoOn {
+            return isLogoOn ? "logo 灯已开启" : "logo 灯已关闭"
+        }
+        return authorizationNeeded ? "等待后台助手授权" : "灯光状态待确认"
+    }
+
     private var controls: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("灯光控制")
@@ -95,26 +121,8 @@ private struct ContentView: View {
                 .foregroundStyle(.secondary)
 
             HStack(spacing: 12) {
-                Button {
-                    setLogoLight(enabled: true)
-                } label: {
-                    Label("开灯", systemImage: "sun.max.fill")
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .disabled(!isSupported || isWorking)
-
-                Button {
-                    setLogoLight(enabled: false)
-                } label: {
-                    Label("关灯", systemImage: "moon.fill")
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!isSupported || isWorking)
+                controlButton(enabled: true, isActive: isLogoOn == true)
+                controlButton(enabled: false, isActive: isLogoOn == false)
             }
 
             HStack(alignment: .top, spacing: 8) {
@@ -122,11 +130,11 @@ private struct ContentView: View {
                     ProgressView().controlSize(.small)
                 } else {
                     Image(systemName: notice?.isError == true ? "exclamationmark.circle.fill" : "info.circle.fill")
-                        .foregroundStyle(notice?.isError == true ? .red : .secondary)
+                        .foregroundStyle(notice?.isError == true ? Color.red : Color.secondary)
                 }
-                Text(notice?.message ?? "点击按钮后，macOS 会请求管理员授权并立即应用设置。")
+                Text(notice?.message ?? "首次操作时需要允许后台助手；完成后切换灯光不再重复验证。")
                     .font(.system(size: 12))
-                    .foregroundStyle(notice?.isError == true ? .red : .secondary)
+                    .foregroundStyle(notice?.isError == true ? Color.red : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(minHeight: 30, alignment: .topLeading)
@@ -134,15 +142,38 @@ private struct ContentView: View {
         }
     }
 
+    private func controlButton(enabled: Bool, isActive: Bool) -> some View {
+        Button {
+            setLogoLight(enabled: enabled)
+        } label: {
+            Label(enabled ? "开灯" : "关灯", systemImage: enabled ? "sun.max.fill" : "moon.fill")
+                .frame(maxWidth: .infinity)
+                .frame(height: 48)
+                .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(LogoControlButtonStyle(isActive: isActive))
+        .disabled(!isSupported || isWorking)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
+    }
+
     private var authorizationNote: some View {
         HStack(alignment: .top, spacing: 9) {
-            Image(systemName: "person.2.fill")
+            Image(systemName: "lock.shield.fill")
                 .foregroundStyle(.secondary)
                 .frame(width: 18)
-            Text("这是系统级设置，会影响这台 Mac 上的所有用户。开灯会恢复 macOS 默认行为，关灯会保持熄灭。")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("后台助手只负责读写 Apple 官方的 logo 灯设置，不会执行任意命令。授权后，这项系统级设置仍会影响这台 Mac 的所有用户。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if authorizationNeeded {
+                    Button("打开系统设置以允许助手") {
+                        SMAppService.openSystemSettingsLoginItems()
+                    }
+                    .buttonStyle(.link)
+                    .font(.system(size: 12, weight: .medium))
+                }
+            }
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -160,45 +191,92 @@ private struct ContentView: View {
 
     private func setLogoLight(enabled: Bool) {
         guard isSupported, !isWorking else { return }
-        isWorking = true
-        notice = nil
 
-        let script = enabled ? ShellCommand.enable : ShellCommand.disable
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = runPrivileged(script: script)
-            DispatchQueue.main.async {
-                isWorking = false
-                notice = result.isSuccess
-                    ? Notice(message: enabled ? "已开启 logo 灯；Mac 唤醒时会按系统策略点亮。" : "已关闭 logo 灯。", isError: false)
-                    : Notice(message: result.message, isError: true)
+        let service = helper
+        if service.status == .requiresApproval {
+            pendingEnabled = enabled
+            authorizationNeeded = true
+            notice = Notice(message: "请在系统设置允许 Logo Light 后台助手；回到 app 后会继续此次操作。", isError: false)
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
+
+        if service.status != .enabled {
+            do {
+                try service.register()
+            } catch {
+                notice = Notice(message: "无法启用后台助手：\(error.localizedDescription)", isError: true)
+                return
+            }
+
+            if service.status != .enabled {
+                pendingEnabled = enabled
+                authorizationNeeded = true
+                notice = Notice(message: "请在系统设置允许 Logo Light 后台助手；回到 app 后会继续此次操作。", isError: false)
+                SMAppService.openSystemSettingsLoginItems()
+                return
+            }
+        }
+
+        Task {
+            await applyLogoLight(enabled: enabled)
+        }
+    }
+
+    private func refreshState() {
+        guard isSupported else { return }
+        let service = helper
+        authorizationNeeded = service.status == .requiresApproval
+        guard service.status == .enabled else { return }
+
+        Task {
+            do {
+                let actualState = try await LogoLightXPCClient().readLogoLightEnabled()
+                isLogoOn = actualState
+                authorizationNeeded = false
+                if let pendingEnabled {
+                    self.pendingEnabled = nil
+                    await applyLogoLight(enabled: pendingEnabled)
+                }
+            } catch {
+                notice = Notice(message: "无法读取当前灯光状态：\(error.localizedDescription)", isError: true)
             }
         }
     }
 
-    private func runPrivileged(script: String) -> CommandResult {
-        let process = Process()
-        let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        process.arguments = ["-e", script]
-        process.standardError = errors
-
+    private func applyLogoLight(enabled: Bool) async {
+        isWorking = true
+        notice = nil
         do {
-            try process.run()
-            process.waitUntilExit()
-            let errorText = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-
-            guard process.terminationStatus == 0 else {
-                let wasCancelled = errorText.localizedCaseInsensitiveContains("cancel")
-                return CommandResult(
-                    isSuccess: false,
-                    message: wasCancelled ? "已取消管理员授权，没有修改设置。" : "操作失败：\(errorText.isEmpty ? "请稍后重试。" : errorText)"
-                )
-            }
-            return CommandResult(isSuccess: true, message: "")
+            let client = LogoLightXPCClient()
+            try await client.setLogoLightEnabled(enabled)
+            isLogoOn = try await client.readLogoLightEnabled()
+            notice = Notice(message: enabled ? "logo 灯已开启。" : "logo 灯已关闭。", isError: false)
         } catch {
-            return CommandResult(isSuccess: false, message: "无法启动系统授权：\(error.localizedDescription)")
+            notice = Notice(message: "操作失败：\(error.localizedDescription)", isError: true)
         }
+        isWorking = false
+    }
+}
+
+private struct LogoControlButtonStyle: ButtonStyle {
+    let isActive: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .foregroundStyle(isActive ? Color.white : Color.primary)
+            .background {
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(isActive ? Color.orange.gradient : Color.primary.opacity(0.055).gradient)
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(isActive ? Color.orange.opacity(0.7) : Color.primary.opacity(0.07), lineWidth: 1)
+            }
+            .shadow(color: isActive ? Color.orange.opacity(0.26) : .clear, radius: 12, y: 5)
+            .scaleEffect(configuration.isPressed ? 0.98 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: isActive)
     }
 }
 
@@ -225,19 +303,7 @@ private enum MacModel {
     }()
 }
 
-private enum ShellCommand {
-    // Apple documents these defaults commands for MacBook Pro with PROLED XDR Display.
-    // The AppleScript privilege prompt runs the fixed command as an administrator.
-    static let disable = #"do shell script "/usr/bin/defaults write com.apple.CoreBrightness LEBacklightMode -int 0" with administrator privileges"#
-    static let enable = #"do shell script "if /usr/bin/defaults read com.apple.CoreBrightness LEBacklightMode >/dev/null 2>&1; then /usr/bin/defaults delete com.apple.CoreBrightness LEBacklightMode; fi" with administrator privileges"#
-}
-
 private struct Notice {
     let message: String
     let isError: Bool
-}
-
-private struct CommandResult {
-    let isSuccess: Bool
-    let message: String
 }
